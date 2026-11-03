@@ -421,6 +421,7 @@ function showToast(message) {
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
+    cache: "no-store",
     headers: options.body instanceof FormData ? undefined : { "Content-Type": "application/json" },
     ...options,
     body: options.body instanceof FormData ? options.body : options.body ? JSON.stringify(options.body) : undefined
@@ -1398,18 +1399,20 @@ function renderActiveAdditiveTool(recipe, locked = false) {
   `;
 }
 
-function refreshCalculationDisplay(updateRows = false) {
+function refreshCalculationDisplay(updateRows = false, recalculate = true) {
   if (isResinBlendRecipe()) return updateResinBlendResult();
   if (!state.currentRecipe) return;
-  syncVapeDistillateIngredient(state.currentRecipe);
-  syncDistillateResinBlendIngredients(state.currentRecipe);
-  state.currentRecipe.calculations = calculateClientRecipe(state.currentRecipe);
-  state.currentRecipe.active_additives = state.currentRecipe.calculations.active_additives || state.currentRecipe.active_additives || [];
-  if (!isVapeRecipe() && !isDistillateResinBlendRecipe() && state.currentRecipe.active_additives?.length && applyAdditiveCalculationsToMatches()) {
+  if (recalculate) {
+    syncVapeDistillateIngredient(state.currentRecipe);
+    syncDistillateResinBlendIngredients(state.currentRecipe);
     state.currentRecipe.calculations = calculateClientRecipe(state.currentRecipe);
     state.currentRecipe.active_additives = state.currentRecipe.calculations.active_additives || state.currentRecipe.active_additives || [];
+    if (!isVapeRecipe() && !isDistillateResinBlendRecipe() && state.currentRecipe.active_additives?.length && applyAdditiveCalculationsToMatches()) {
+      state.currentRecipe.calculations = calculateClientRecipe(state.currentRecipe);
+      state.currentRecipe.active_additives = state.currentRecipe.calculations.active_additives || state.currentRecipe.active_additives || [];
+    }
+    state.currentRecipe.ingredients = state.currentRecipe.calculations.ingredients;
   }
-  state.currentRecipe.ingredients = state.currentRecipe.calculations.ingredients;
   const summary = content.querySelector("#calcSummary");
   if (summary) summary.outerHTML = renderMetrics(state.currentRecipe);
   const activeTool = content.querySelector("#activeAdditiveTool");
@@ -1657,8 +1660,8 @@ function moveStep(index, delta) {
   renderStepRows();
 }
 
-function collectRecipe() {
-  if (isResinBlendRecipe()) return collectResinBlendRecipe();
+function collectRecipe(recalculate = true) {
+  if (isResinBlendRecipe()) return collectResinBlendRecipe(recalculate);
   content.querySelectorAll("[name]").forEach((input) => {
     state.currentRecipe[input.name] = input.type === "number" ? Number(input.value) : input.value;
   });
@@ -1681,6 +1684,7 @@ function collectRecipe() {
   state.currentRecipe.notes = content.querySelector("#notesField").value.split("\n").map((line) => line.trim()).filter(Boolean);
   state.currentRecipe.ingredients = (state.currentRecipe.ingredients || []).map((item, index) => ({ ...item, sort_order: index + 1 }));
   state.currentRecipe.steps = (state.currentRecipe.steps || []).map((step, index) => ({ ...step, sort_order: index + 1 }));
+  if (!recalculate) return state.currentRecipe;
   state.currentRecipe.calculations = calculateClientRecipe(state.currentRecipe);
   state.currentRecipe.active_additives = state.currentRecipe.calculations.active_additives || state.currentRecipe.active_additives || [];
   if (!isVapeRecipe() && !isDistillateResinBlendRecipe() && state.currentRecipe.active_additives.length) {
@@ -1708,7 +1712,7 @@ function bindEditor() {
 
   bindAction(content.querySelector("#toggleFormulaLock"), async () => {
     const readOnly = state.editorMode === "published-view" || state.editorMode === "template-view";
-    const recipe = readOnly ? state.currentRecipe : collectRecipe();
+    const recipe = readOnly ? state.currentRecipe : collectRecipe(false);
     const mode = readOnly ? (recipe.status === "Template" ? "template-edit" : "published-edit") : state.editorMode;
     recipe.copy_lock_formula = readOnly ? false : !recipe.copy_lock_formula;
     await renderEditor(recipe.id, recipe, mode);
@@ -1773,17 +1777,10 @@ function bindEditor() {
       return renderDashboard();
     }
   });
-  bindAction(content.querySelector("#recalculate"), async () => {
-    const payload = collectRecipe();
-    if (!payload.id) {
-      refreshCalculationDisplay(true);
-      showToast("Recipe recalculated.");
-      return;
-    }
-    const saved = await api(`/api/recipes/${payload.id}`, { method: "PUT", body: payload });
-    if (editorRequest !== viewRequestSequence) return;
-    showToast("Recipe recalculated.");
-    return renderEditor(saved.id, saved, state.editorMode);
+  bindAction(content.querySelector("#recalculate"), () => {
+    collectRecipe();
+    refreshCalculationDisplay(true, false);
+    showToast("Recipe recalculated. Select Save to keep your changes.");
   });
   bindAction(content.querySelector("#duplicateRecipe"), async () => {
     const copy = await api(`/api/recipes/${state.currentRecipe.id}/duplicate`, { method: "POST", body: {} });

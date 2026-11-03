@@ -223,11 +223,19 @@ function writableRecipeStatus(status) {
 }
 
 async function getRecipe(id) {
-  const recipe = recipeFromRow(await get("SELECT * FROM recipes WHERE id = ?", [id]));
+  // Read the header and rows from one database snapshot and one network request.
+  const results = await client.batch([
+    { sql: "SELECT * FROM recipes WHERE id = ?", args: [id] },
+    { sql: "SELECT * FROM recipe_ingredients WHERE recipe_id = ? ORDER BY sort_order, id", args: [id] },
+    { sql: "SELECT * FROM recipe_steps WHERE recipe_id = ? ORDER BY sort_order, id", args: [id] },
+    "SELECT key, value FROM settings"
+  ], "read");
+  const recipe = recipeFromRow(results[0].rows[0]);
   if (!recipe) return null;
-  recipe.ingredients = (await all("SELECT * FROM recipe_ingredients WHERE recipe_id = ? ORDER BY sort_order, id", [id])).map(ingredientFromRow);
-  recipe.steps = await all("SELECT * FROM recipe_steps WHERE recipe_id = ? ORDER BY sort_order, id", [id]);
-  recipe.calculations = calculateRecipe(recipe, recipe.ingredients, await allSettings());
+  recipe.ingredients = results[1].rows.map(row => ingredientFromRow({ ...row }));
+  recipe.steps = results[2].rows.map(row => ({ ...row }));
+  recipe.calculations = calculateRecipe(recipe, recipe.ingredients,
+    Object.fromEntries(results[3].rows.map(row => [row.key, row.value])));
   return recipe;
 }
 
@@ -249,7 +257,7 @@ async function listRecipes(filters = {}) {
   return (await all(sql, args)).map(recipeFromRow);
 }
 
-async function replaceChildren(recipeId, ingredients = [], steps = []) {
+function recipeChildStatements(recipeId, ingredients = [], steps = []) {
   const statements = [
     { sql: "DELETE FROM recipe_ingredients WHERE recipe_id = ?", args: [recipeId] },
     { sql: "DELETE FROM recipe_steps WHERE recipe_id = ?", args: [recipeId] }
@@ -263,7 +271,7 @@ async function replaceChildren(recipeId, ingredients = [], steps = []) {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         recipeId,
-        item.sort_order || index + 1,
+        index + 1,
         item.ingredient_type || "",
         item.ingredient_name || "Unnamed ingredient",
         item.description || "",
@@ -287,11 +295,15 @@ async function replaceChildren(recipeId, ingredients = [], steps = []) {
   for (const [index, step] of steps.entries()) {
     statements.push({
       sql: "INSERT INTO recipe_steps (recipe_id, sort_order, instruction_text) VALUES (?, ?, ?)",
-      args: [recipeId, step.sort_order || index + 1, step.instruction_text || step.text || ""]
+      args: [recipeId, index + 1, step.instruction_text || step.text || ""]
     });
   }
 
-  await batch(statements);
+  return statements;
+}
+
+async function replaceChildren(recipeId, ingredients = [], steps = []) {
+  await batch(recipeChildStatements(recipeId, ingredients, steps));
 }
 
 async function calculateWithActiveMatches(recipe, ingredients) {
@@ -345,6 +357,13 @@ async function createRecipe(input) {
 }
 
 async function updateRecipe(id, input) {
+  const rowIds = (input.ingredients || []).filter(row => row.id != null).map(row => String(row.id));
+  if (new Set(rowIds).size !== rowIds.length) {
+    const error = new Error("This recipe contains repeated copies of the same ingredient row. Your saved recipe was not changed. Reopen the saved recipe before editing again.");
+    error.statusCode = 409;
+    throw error;
+  }
+
   const existing = await getRecipe(id);
   if (!existing) return null;
   const next = { ...existing, ...input };
@@ -352,13 +371,13 @@ async function updateRecipe(id, input) {
   const ingredientsForCalculation = incomingIngredients.map((item) => ({ ...item, batch_qty: "" }));
   const calculations = await calculateWithActiveMatches(next, ingredientsForCalculation);
   const publishedDirty = existing.status === "Draft" && Boolean(existing.current_version);
-  await execute(
-    `UPDATE recipes SET
+  await batch([{
+    sql: `UPDATE recipes SET
       name = ?, product_type = ?, flavor = ?, recipe_card_type = ?, status = ?, current_version = ?, has_unpublished_changes = ?, batch_size = ?, batch_size_mode = ?, batch_unit = ?,
       unit_weight = ?, unit_weight_unit = ?, vape_unit_size = ?, target_mg_per_unit = ?, potency_percent = ?, expected_production_date = ?,
       copied_from_recipe_id = ?, copy_lock_formula = ?, is_new_recipe_duplicate = ?, active_additives = ?, notes = ?, resin_blend = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?`,
-    [
+    args: [
       next.name || "Untitled Recipe",
       next.product_type || "",
       next.flavor || "",
@@ -383,8 +402,7 @@ async function updateRecipe(id, input) {
       JSON.stringify(next.resin_blend || {}),
       id
     ]
-  );
-  await replaceChildren(id, calculations.ingredients, input.steps || existing.steps);
+  }, ...recipeChildStatements(id, calculations.ingredients, input.steps || existing.steps)]);
   await upsertMasterIngredients(calculations.ingredients);
   return getRecipe(id);
 }

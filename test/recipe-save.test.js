@@ -18,8 +18,9 @@ test('batch saves retain every ingredient and step, and failed replacement leave
  assert.equal(updated.ingredients.length,30);assert.equal(updated.steps.length,8);
  assert.deepEqual(updated.ingredients.map(i=>i.ingredient_name),ingredients.slice(0,30).map(i=>i.ingredient_name));
  assert.equal(updated.ingredients[29].notes,'Note 29');
- await assert.rejects(db.updateRecipe(saved.id,{ingredients:[{ingredient_name:'Invalid row',formula_qty:1,notes:{invalid:'binding'}}]}));
+ await assert.rejects(db.updateRecipe(saved.id,{name:'Must not persist',batch_size:9999,ingredients:[{ingredient_name:'Invalid row',formula_qty:1,notes:{invalid:'binding'}}]}));
  const after=await db.getRecipe(saved.id);
+ assert.equal(after.name,updated.name);assert.equal(after.batch_size,updated.batch_size);
  assert.deepEqual(after.ingredients,updated.ingredients);assert.deepEqual(after.steps,updated.steps);
  const master=(await db.listIngredients()).find(i=>i.ingredient_name==='Save check 0');
  await db.deleteMasterIngredient(master.id);
@@ -39,4 +40,17 @@ test('repeated and overlapping recalculations keep one copy of each ingredient a
   assert.deepEqual(saved.ingredients.map(i=>i.ingredient_name),ingredients.map(i=>i.ingredient_name));
   saved.ingredients.forEach((row,i)=>assert.ok(Math.abs(row.batch_qty-units*10*ingredients[i].formula_percent)<1e-6));
  }
+});
+
+test('saving repeated row IDs is rejected without changing the saved recipe',async()=>{
+ await db.migrate();
+ const saved=await db.createRecipe({name:'Row identity check',batch_size:100,ingredients:[
+  {ingredient_name:'Water',formula_percent:.7},{ingredient_name:'Water',formula_percent:.3}
+ ]});
+ await assert.rejects(db.updateRecipe(saved.id,{ingredients:saved.ingredients.flatMap(i=>[i,{...i}])}),/repeated copies/);
+ assert.deepEqual((await db.getRecipe(saved.id)).ingredients,saved.ingredients);
+ // Separate legitimate lines with the same ingredient name remain allowed.
+ const result=await db.updateRecipe(saved.id,{ingredients:saved.ingredients.map(i=>({...i,sort_order:1}))});
+ assert.equal(result.ingredients.length,2);
+ assert.deepEqual(result.ingredients.map(i=>i.sort_order),[1,2]);
 });
