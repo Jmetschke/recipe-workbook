@@ -883,7 +883,25 @@ async function unpublishRecipeFromUi(recipeId, after = "Draft") {
   return renderEditor(draft.id, draft, "draft");
 }
 
+function openRecipeCopy(source, startNew = false) {
+  const copy = structuredClone(source);
+  delete copy.id;
+  copy.status = "Draft";
+  copy.current_version = suggestNextVersion(source.current_version);
+  copy.has_unpublished_changes = false;
+  copy.copied_from_recipe_id = source.id || source.copied_from_recipe_id || null;
+  copy.copy_lock_formula = !startNew;
+  copy.is_new_recipe_duplicate = startNew;
+  for (const row of [...(copy.ingredients || []), ...(copy.steps || [])]) {
+    delete row.id;
+    delete row.recipe_id;
+  }
+  showToast("Copy opened. Select Save as New Document to keep it.");
+  return renderEditor(null, copy, "draft");
+}
+
 function bindRecipeListButtons() {
+  const listRequest = viewRequestSequence;
   content.querySelectorAll("[data-open]").forEach((button) => bindAction(button, () => renderEditor(button.dataset.open)));
   content.querySelectorAll("[data-print-card]").forEach((button) => bindAction(button, () => renderCards(button.dataset.printCard)));
   content.querySelectorAll("[data-unpublish-card]").forEach((button) => bindAction(button, () => unpublishRecipeFromUi(button.dataset.unpublishCard)));
@@ -892,14 +910,14 @@ function bindRecipeListButtons() {
   }));
   bindMiniCalendarButtons();
   content.querySelectorAll("[data-duplicate]").forEach((button) => bindAction(button, async () => {
-    const copy = await api(`/api/recipes/${button.dataset.duplicate}/duplicate`, { method: "POST", body: {} });
-    showToast("Recipe duplicated.");
-    return renderEditor(copy.id, copy);
+    const source = await api(`/api/recipes/${button.dataset.duplicate}`);
+    if (listRequest !== viewRequestSequence) return;
+    return openRecipeCopy(source);
   }));
   content.querySelectorAll("[data-duplicate-new]").forEach((button) => bindAction(button, async () => {
-    const copy = await api(`/api/recipes/${button.dataset.duplicateNew}/duplicate-new`, { method: "POST", body: {} });
-    showToast("New recipe started. Edit the recipe name and details, then save your draft.");
-    return renderEditor(copy.id, copy, "draft");
+    const source = await api(`/api/recipes/${button.dataset.duplicateNew}`);
+    if (listRequest !== viewRequestSequence) return;
+    return openRecipeCopy(source, true);
   }));
   content.querySelectorAll("[data-archive-card]").forEach((button) => bindAction(button, async () => {
     if (!window.confirm("Archive this recipe?")) return;
@@ -995,10 +1013,7 @@ async function renderNewRecipeChoice() {
 async function renderEditor(id, recipe = null, mode = null) {
   const viewRequest = beginView();
   state.view = "editor";
-  const [nextRecipe] = await Promise.all([
-    recipe || (id ? api(`/api/recipes/${id}`) : blankRecipe()),
-    recipe && isResinBlendRecipe(recipe) ? null : loadIngredientsMaster()
-  ]);
+  const nextRecipe = recipe || (id ? await api(`/api/recipes/${id}`) : blankRecipe());
   if (viewRequest !== viewRequestSequence) return;
   state.currentRecipe = nextRecipe;
   state.editorMode = mode || (state.currentRecipe.status === "Published"
@@ -1099,6 +1114,34 @@ async function renderEditor(id, recipe = null, mode = null) {
   renderIngredientRows();
   renderStepRows();
   bindEditor();
+  if (!ingredientsLoaded) {
+    const notice = document.createElement("p");
+    notice.className = "helper";
+    notice.setAttribute("role", "status");
+    content.prepend(notice);
+    const loadChoices = async () => {
+      notice.textContent = "Loading ingredient choices. You can fill in the recipe while they load.";
+      try {
+        await loadIngredientsMaster();
+        if (viewRequest !== viewRequestSequence) return;
+        content.querySelectorAll('[data-field="ingredient_name"], [data-additive-field="ingredient_name"]').forEach(select => {
+          const value = select.value;
+          select.innerHTML = ingredientNameOptions(value);
+          select.value = value;
+        });
+        notice.remove();
+      } catch (error) {
+        if (viewRequest !== viewRequestSequence) return;
+        notice.textContent = "Ingredient choices could not load. ";
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = "Retry ingredient choices";
+        notice.append(retry);
+        bindAction(retry, loadChoices);
+      }
+    };
+    void loadChoices();
+  }
 }
 
 function field(name, label, value, help = "", type = "text", locked = false) {
@@ -1782,18 +1825,8 @@ function bindEditor() {
     refreshCalculationDisplay(true, false);
     showToast("Recipe recalculated. Select Save to keep your changes.");
   });
-  bindAction(content.querySelector("#duplicateRecipe"), async () => {
-    const copy = await api(`/api/recipes/${state.currentRecipe.id}/duplicate`, { method: "POST", body: {} });
-    if (editorRequest !== viewRequestSequence) return;
-    showToast("Recipe duplicated.");
-    return renderEditor(copy.id, copy);
-  });
-  bindAction(content.querySelector("#duplicateNewRecipe"), async () => {
-    const copy = await api(`/api/recipes/${state.currentRecipe.id}/duplicate-new`, { method: "POST", body: {} });
-    if (editorRequest !== viewRequestSequence) return;
-    showToast("New recipe started. Edit the recipe name and details, then save your draft.");
-    return renderEditor(copy.id, copy, "draft");
-  });
+  bindAction(content.querySelector("#duplicateRecipe"), () => openRecipeCopy(collectRecipe(false)));
+  bindAction(content.querySelector("#duplicateNewRecipe"), () => openRecipeCopy(collectRecipe(false), true));
   bindAction(content.querySelector("#makeTemplate"), async () => {
     const payload = collectRecipe();
     const identity = await promptTemplateIdentity(payload);
@@ -2281,11 +2314,11 @@ function renderPrintableIngredientList(version) {
   bindAction(content.querySelector("#backToRecipeCard"), () => renderVersionCard(version.id));
 }
 
-async function renderIngredients(editIngredientId = null) {
+async function renderIngredients(editIngredientId = null, forceRefresh = false) {
   const viewRequest = beginView();
   state.view = "ingredients";
   setPage("Ingredients", "Add, edit, and remove ingredients from the master list used by all recipe dropdowns.");
-  await loadIngredientsMaster(true);
+  await loadIngredientsMaster(forceRefresh);
   if (viewRequest !== viewRequestSequence) return;
   const ingredients = state.ingredientsMaster;
   const editing = editIngredientId ? ingredients.find((item) => item.id === Number(editIngredientId)) : null;
@@ -2384,8 +2417,6 @@ async function renderProductionItems() {
   const viewRequest = beginView();
   state.view = "productionItems";
   setPage("Production Items", "Add and review finished production items for this location.");
-  const items = await api("/api/production-items");
-  if (viewRequest !== viewRequestSequence) return;
   content.innerHTML = `
     <section class="section">
       <div class="section-header">
@@ -2444,18 +2475,7 @@ async function renderProductionItems() {
         </div>
       </form>
     </section>
-    <section class="section">
-      <div class="section-header">
-        <h2>Production Item List</h2>
-        <span class="helper">${items.length} items</span>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Item</th><th>Card type</th><th>Product type</th><th>Flavor</th><th>SKU</th><th>Batch size</th><th>Unit weight</th><th>Location</th><th>Source</th><th>Notes</th></tr></thead>
-          <tbody>${items.map((item) => `<tr><td>${escapeHtml(item.item_name)}</td><td>${escapeHtml(item.recipe_card_type || "Edible/Topical")}</td><td>${escapeHtml(item.product_type || "")}</td><td>${escapeHtml(item.flavor || "")}</td><td>${escapeHtml(item.sku || "")}</td><td>${qty(item.default_batch_size || 0)} ${escapeHtml(item.default_batch_unit || "")}</td><td>${qty(item.default_unit_weight || 0)} ${escapeHtml(item.unit_weight_unit || "")}</td><td>${escapeHtml(item.location || "")}</td><td>${escapeHtml(item.source || "")}</td><td>${escapeHtml(item.notes || "")}</td></tr>`).join("")}</tbody>
-        </table>
-      </div>
-    </section>
+    <div id="productionItemList" role="status">Loading production items…</div>
   `;
   bindSubmit(content.querySelector("#productionItemForm"), async (event) => {
     event.preventDefault();
@@ -2467,6 +2487,31 @@ async function renderProductionItems() {
     showToast(`${saved.item_name} added to production items.`);
     await renderProductionItems();
   });
+  const loadList = async () => {
+    const host = content.querySelector("#productionItemList");
+    try {
+      const items = await api("/api/production-items");
+      if (viewRequest !== viewRequestSequence) return;
+      host.innerHTML = `    <section class="section">
+      <div class="section-header">
+        <h2>Production Item List</h2>
+        <span class="helper">${items.length} items</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Item</th><th>Card type</th><th>Product type</th><th>Flavor</th><th>SKU</th><th>Batch size</th><th>Unit weight</th><th>Location</th><th>Source</th><th>Notes</th></tr></thead>
+          <tbody>${items.map((item) => `<tr><td>${escapeHtml(item.item_name)}</td><td>${escapeHtml(item.recipe_card_type || "Edible/Topical")}</td><td>${escapeHtml(item.product_type || "")}</td><td>${escapeHtml(item.flavor || "")}</td><td>${escapeHtml(item.sku || "")}</td><td>${qty(item.default_batch_size || 0)} ${escapeHtml(item.default_batch_unit || "")}</td><td>${qty(item.default_unit_weight || 0)} ${escapeHtml(item.unit_weight_unit || "")}</td><td>${escapeHtml(item.location || "")}</td><td>${escapeHtml(item.source || "")}</td><td>${escapeHtml(item.notes || "")}</td></tr>`).join("")}</tbody>
+        </table>
+      </div>
+    </section>
+`;
+    } catch (error) {
+      if (viewRequest !== viewRequestSequence) return;
+      host.innerHTML = '<p>Could not load production items.</p><button type="button">Retry</button>';
+      bindAction(host.querySelector("button"), loadList);
+    }
+  };
+  void loadList();
 }
 
 async function renderSettings() {
@@ -2496,7 +2541,7 @@ document.querySelectorAll(".nav").forEach((button) => bindAction(button, () => {
   if (button.dataset.view === "drafts") return renderDashboard("Draft");
   if (button.dataset.view === "cards") return renderCards();
   if (button.dataset.view === "archived") return renderDashboard("Archived");
-  if (button.dataset.view === "ingredients") return renderIngredients();
+  if (button.dataset.view === "ingredients") return renderIngredients(null, true);
   if (button.dataset.view === "productionItems") return renderProductionItems();
   if (button.dataset.view === "settings") return renderSettings();
 }));
