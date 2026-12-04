@@ -2,6 +2,8 @@ const fs = require("fs");
 const path = require("path");
 const express = require("express");
 const multer = require("multer");
+const { registerRecipeExtras } = require("./src/recipe-extras-routes");
+const { startRecipeAlerts } = require("./src/recipe-alerts");
 const { parseWorkbook } = require("./src/parser");
 const { createRecipePdf } = require("./src/recipePdf");
 const {
@@ -310,7 +312,10 @@ app.put("/api/settings", asyncRoute(async (req, res) => {
   res.json(await saveSettings(req.body));
 }));
 
+registerRecipeExtras(app, asyncRoute);
+
 app.use((err, req, res, next) => {
+  if (err.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "COA PDFs must be 4 MB or smaller." });
   console.error(err);
   res.status(err.statusCode || 500).json({ error: err.message || "Unexpected server error" });
 });
@@ -318,6 +323,7 @@ app.use((err, req, res, next) => {
 async function start() {
   await migrate();
   await seed();
+  startRecipeAlerts();
   app.listen(PORT, () => {
     const databaseLabel = usingTurso ? "Turso" : "local SQLite";
     console.log(`Recipe manager running at http://localhost:${PORT} using ${databaseLabel}`);

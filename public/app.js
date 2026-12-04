@@ -949,7 +949,7 @@ function blankRecipe(recipeCardType = "Edible/Topical") {
   if (recipeCardType === ResinBlend.TYPE) return {
     ...blankRecipe(), name: "Untitled Resin Blend", recipe_card_type: ResinBlend.TYPE,
     product_type: "Resin Blend", resin_blend: { jar_count: 1, terpene_mode: "target", target_terpene_percent: "",
-      oils: ["distillate", "resin"].map((kind) => ({ kind, name: "", grams: "", potency_percent: "", terpene_percent: "", metrc_number: "" })), terpenes: [] }
+      oils: [], terpenes: [] }
   };
   const vape = recipeCardType === "Vape";
   const blend = recipeCardType === "Distillate/Resin Blend";
@@ -1113,6 +1113,7 @@ async function renderEditor(id, recipe = null, mode = null) {
   `;
   renderIngredientRows();
   renderStepRows();
+  mountRecipeCoas(r.id);
   bindEditor();
   if (!ingredientsLoaded) {
     const notice = document.createElement("p");
@@ -2241,6 +2242,7 @@ async function renderVersionCard(versionId) {
       button.disabled = false;
     }
   });
+  mountRecipeCoas(recipe.id);
   bindAction(content.querySelector("#printIngredientsList"), () => renderPrintableIngredientList(version));
   bindAction(content.querySelector("#duplicateAndEditCard"), () => {
     const copy = {
@@ -2543,6 +2545,7 @@ document.querySelectorAll(".nav").forEach((button) => bindAction(button, () => {
   if (button.dataset.view === "archived") return renderDashboard("Archived");
   if (button.dataset.view === "ingredients") return renderIngredients(null, true);
   if (button.dataset.view === "productionItems") return renderProductionItems();
+  if (button.dataset.view === "alerts") return renderAlerts();
   if (button.dataset.view === "settings") return renderSettings();
 }));
 

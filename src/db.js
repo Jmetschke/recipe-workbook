@@ -2,6 +2,7 @@ const path = require("path");
 const fs = require("fs");
 const { createClient } = require("@libsql/client");
 const { allocateFormula } = require("../public/formula-allocation");
+const { schema: recipeExtrasSchema, recipeAlert } = require("./recipe-extras");
 const { calculateRecipe } = require("./calculations");
 const { INVENTORY_INGREDIENTS, INGREDIENT_DESIGNATIONS } = require("./inventory");
 
@@ -156,7 +157,7 @@ async function migrate() {
     await execute("PRAGMA busy_timeout = 5000");
   }
 
-  for (const statement of statements) {
+  for (const statement of [...statements, ...recipeExtrasSchema]) {
     await execute(statement);
   }
   await addColumnIfMissing("recipe_ingredients", "original_ingredient_name", "TEXT DEFAULT ''");
@@ -370,6 +371,18 @@ async function updateRecipe(id, input) {
   const incomingIngredients = input.ingredients || existing.ingredients;
   const ingredientsForCalculation = incomingIngredients.map((item) => ({ ...item, batch_qty: "" }));
   const calculations = await calculateWithActiveMatches(next, ingredientsForCalculation);
+  const steps = input.steps || existing.steps;
+  const children = recipeChildStatements(id, calculations.ingredients, steps);
+  const previousChildren = recipeChildStatements(id, existing.ingredients, existing.steps);
+  const recipeFields = [
+    "name", "product_type", "flavor", "recipe_card_type", "batch_size", "batch_size_mode",
+    "unit_weight", "unit_weight_unit", "vape_unit_size", "target_mg_per_unit", "potency_percent",
+    "expected_production_date"
+  ];
+  const contentChanged = recipeFields.some((key) => String(next[key] ?? "") !== String(existing[key] ?? ""))
+    || ["notes", "resin_blend"].some((key) => JSON.stringify(next[key]) !== JSON.stringify(existing[key]))
+    || JSON.stringify(children.map(({ args }) => args.map(String))) !==
+      JSON.stringify(previousChildren.map(({ args }) => args.map(String)));
   const publishedDirty = existing.status === "Draft" && Boolean(existing.current_version);
   await batch([{
     sql: `UPDATE recipes SET
@@ -402,7 +415,7 @@ async function updateRecipe(id, input) {
       JSON.stringify(next.resin_blend || {}),
       id
     ]
-  }, ...recipeChildStatements(id, calculations.ingredients, input.steps || existing.steps)]);
+  }, ...children, ...(contentChanged ? [recipeAlert("changed", id)] : [])]);
   await upsertMasterIngredients(calculations.ingredients);
   return getRecipe(id);
 }
@@ -420,10 +433,11 @@ async function rescheduleRecipe(id, expectedProductionDate) {
     error.statusCode = 400;
     throw error;
   }
-  await execute(
-    "UPDATE recipes SET expected_production_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-    [expectedProductionDate, id]
-  );
+  if (recipe.expected_production_date === expectedProductionDate) return recipe;
+  await batch([{
+    sql: "UPDATE recipes SET expected_production_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    args: [expectedProductionDate, id]
+  }, recipeAlert("changed", id)]);
   return getRecipe(id);
 }
 
@@ -461,11 +475,11 @@ async function publishRecipe(id, publishedBy = "Production") {
     error.statusCode = 400;
     throw error;
   }
-  await execute(
-    `INSERT INTO recipe_versions (
+  await batch([{
+    sql: `INSERT INTO recipe_versions (
       recipe_id, version_number, published_by, recipe_snapshot_json, ingredient_snapshot_json, step_snapshot_json, calculation_snapshot_json
     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [
+    args: [
       id,
       version,
       publishedBy,
@@ -474,11 +488,10 @@ async function publishRecipe(id, publishedBy = "Production") {
       JSON.stringify(recipe.steps),
       JSON.stringify(calculations)
     ]
-  );
-  await execute(
-    "UPDATE recipes SET status = 'Published', current_version = ?, has_unpublished_changes = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-    [version, id]
-  );
+  }, {
+    sql: "UPDATE recipes SET status = 'Published', current_version = ?, has_unpublished_changes = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    args: [version, id]
+  }, recipeAlert("published", id)]);
   return getRecipe(id);
 }
 

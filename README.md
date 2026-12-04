@@ -38,7 +38,7 @@ http://localhost:3000
 
 ## Resin Blend Calculator
 
-Choose **New Recipe → Resin Blend Calculator**. Use **Distillate to add** and **Resin to add** for one or more entries of each type, then enter the jar count under **Mix vessels used**. Each line records its total grams across all jars. Potency %, terpene %, and Metrc numbers are optional for each oil. Percentages use 0–100, including values below 1 (0.5 means 0.5%).
+Choose **New Recipe → Resin Blend Calculator**. Use **Add Distillate** and **Add Resin** to enter at least two oils in any combination, then enter the jar count under **Mix vessels used**. Each line records its total grams across all jars. Potency %, terpene %, and Metrc numbers are optional for each oil. Percentages use 0–100, including values below 1 (0.5 means 0.5%).
 
 Set **Target total terpene %** to the desired terpene content of the finished mix, including terpenes already in the distillates and resins. Enter every oil’s terpene % to use this target (0 for a known zero). Leave the target blank to blend oils without adding terpenes.
 
@@ -141,3 +141,11 @@ On Android Chrome:
 4. Confirm the app opens in standalone mode and a normal API-backed view loads and saves.
 
 After deploying a service-worker change, existing installations may need one normal online reload before the newly activated worker and app-shell cache take control.
+
+## COA PDFs and email alerts
+
+Save the recipe, then use **Certificates of Analysis (COAs)** to attach one or more PDF files, up to 4 MB per file. Select a PDF and use its print icon. **Open PDF** opens the file in the browser's PDF viewer, where the viewer's print control is also available. COAs are stored with the recipe in the database and are available when viewing its published cards.
+
+In **Alerts**, save a recipient email address, then select it when creating a rule. Choose **Upcoming recipes**, **Recipe changes saved**, or **Recipe published**. Upcoming reminders use the published recipe's production date and run once per rule and production date. Enter the number of calendar days before production in Central Time, or enter 0 for the day of production. A published recipe already within the reminder window can trigger the next time the server checks.
+
+For delivery, set `RESEND_API_KEY` and `ALERT_EMAIL_FROM` in the server environment. The sender must be authorized by Resend. The running server checks for pending alerts every minute, and failed sends are retried. Use an always-running instance to send reminders on time. See [Resend's send email documentation](https://resend.com/docs/api-reference/emails/send-email).

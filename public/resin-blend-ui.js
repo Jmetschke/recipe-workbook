@@ -96,7 +96,7 @@ function renderResinBlendEditor() {
   const locked = readOnly || Boolean(r.copy_lock_formula);
   const published = r.status === "Published";
   const template = r.status === "Template";
-  setPage(r.name, "Enter distillates and resins, then choose how many jars to mix. Set a target for the total terpene content of the finished mix.");
+  setPage(r.name, "Add at least two oils in any combination of distillate and resin, then choose how many jars to mix.");
   const input = (group, index, key, value, type = "text", optional = false) => `<input aria-label="${group === "oils" ? "Oil" : "Terpene"} ${index + 1} ${key.replaceAll("_", " ")}" data-blend-group="${group}" data-blend-index="${index}" data-blend-field="${key}" type="${type}" ${type === "number" ? `min="0" step="any" ${key.includes("percent") ? 'max="100"' : ""}` : ""} value="${escapeHtml(value ?? "")}" ${optional ? 'placeholder="Optional"' : ""} ${locked ? "readonly" : ""}>`;
   const oilSection = (kind, heading, addLabel) => {
     const rows = r.resin_blend.oils.map((oil, index) => ({ oil, index })).filter(({ oil }) => kind ? oil.kind === kind : !["distillate", "resin"].includes(oil.kind));
@@ -153,6 +153,7 @@ function renderResinBlendEditor() {
     <div id="blendPrintDetails" class="blend-print-only"></div>
   </div>`;
   renderStepRows();
+  mountRecipeCoas(r.id);
   bindEditor();
   content.querySelectorAll("[data-blend-field]").forEach((element) => element.addEventListener("input", () => {
     if (locked) return;

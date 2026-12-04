@@ -15,7 +15,7 @@
     const errors = [];
     const jars = Number(input.jar_count);
     if (!Number.isSafeInteger(jars) || jars < 1) errors.push("Enter a whole number of jars greater than zero.");
-    if (!oils.length) errors.push("Add at least one oil.");
+    if (oils.length < 2) errors.push("Add at least two oils in any combination of distillate and resin.");
     oils.forEach((oil, index) => {
       if (!String(oil.name || "").trim()) errors.push(`Oil ${index + 1}: enter a name.`);
       if (!finite(oil.grams) || Number(oil.grams) <= 0) errors.push(`Oil ${index + 1}: enter an amount greater than zero grams.`);

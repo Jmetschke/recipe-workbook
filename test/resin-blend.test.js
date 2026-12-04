@@ -85,6 +85,20 @@ test('browser and server use identical calculations without changing existing re
 });
 
 
+test('two oils of the same type make a blend, and added terpenes do not count as oils', () => {
+  for (const kind of ['distillate', 'resin']) {
+    const r = recipe();
+    r.resin_blend.oils.forEach((oil) => { oil.kind = kind; });
+    const blend = ResinBlend.calculate(r);
+    assert.equal(blend.valid, true);
+    close(blend.per_jar_grams, 950 / 4);
+
+    r.resin_blend.oils.pop();
+    r.resin_blend.terpenes = [{ name: 'Terp A', percent: 5 }];
+    assert.equal(ResinBlend.calculate(r).valid, false);
+  }
+});
+
 test('multiple distillates and resins keep their labels and identical proportions in every vessel', () => {
   const r = recipe();
   r.resin_blend.jar_count = 5;
